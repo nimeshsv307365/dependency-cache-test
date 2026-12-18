@@ -1,0 +1,108 @@
+name: Build, Test, Package (artifacts)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  # 1. BUILD: produce dist/ once and upload it for downstream jobs.
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+
+      - name: Upload build output
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  # 2. TEST: runs unit tests with coverage and uploads the report.
+  #    Runs in parallel with smoke-test; both only need `build` to finish.
+  test:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci --no-audit --no-fund
+      - run: npx jest --coverage
+
+      - name: Upload coverage report
+        if: always()   # keep the report even when tests fail
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: coverage/
+          retention-days: 7
+
+  # 3. SMOKE TEST: downloads the *built* artifact (not the source) and runs it.
+  #    Proves the exact bytes produced by `build` work, with prod deps only.
+  smoke-test:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Download build output
+        uses: actions/download-artifact@v4
+        with:
+          name: app-dist
+          path: app   # extracted into ./app
+
+      - name: Install production dependencies only
+        working-directory: app
+        run: npm ci --omit=dev --no-audit --no-fund
+
+      - name: Start app and hit /health
+        working-directory: app
+        run: |
+          cat build-info.json
+          PORT=3000 node src/index.js &
+          for i in $(seq 1 10); do
+            curl -fsS http://localhost:3000/health && exit 0
+            sleep 1
+          done
+          echo "App did not become healthy" >&2
+          exit 1
+
+  # 4. PACKAGE: only after everything passed; downloads artifacts from several jobs.
+  package:
+    needs: [test, smoke-test]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts   # one sub-folder per artifact name
+
+      - name: Create release bundle
+        run: |
+          ls -R artifacts | head -50
+          tar -czf release-${{ github.sha }}.tar.gz -C artifacts/app-dist .
+
+      - name: Upload release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle
+          path: release-${{ github.sha }}.tar.gz
+          retention-days: 30
