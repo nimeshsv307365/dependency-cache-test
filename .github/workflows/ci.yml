@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  # Explicit caching with actions/cache: full control over key and paths.
+  # Caches node_modules itself, so on an exact hit `npm ci` is skipped entirely.
+  build-test-explicit-cache:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Cache dependencies
+        id: cache-deps
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.npm
+            node_modules
+          # Key changes only when the lockfile or Node/OS changes.
+          key: ${{ runner.os }}-node20-${{ hashFiles('**/package-lock.json') }}
+          # On a miss, fall back to the most recent cache for this OS/Node
+          # so npm only downloads what changed.
+          restore-keys: |
+            ${{ runner.os }}-node20-
+
+      - name: Install dependencies
+        if: steps.cache-deps.outputs.cache-hit != 'true'
+        run: npm ci --prefer-offline --no-audit --no-fund
+
+      - run: npm run lint
+      - run: npm test
+
+      - name: Cache summary
+        if: always()
+        run: |
+          echo "### Cache result" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Exact hit: \`${{ steps.cache-deps.outputs.cache-hit }}\`" >> "$GITHUB_STEP_SUMMARY"
+
+  # Simplest option: setup-node has built-in npm cache support (caches ~/.npm).
+  build-test-setup-node-cache:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm   # keyed on package-lock.json automatically
+
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
